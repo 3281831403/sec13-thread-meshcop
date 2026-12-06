@@ -22,7 +22,9 @@ import hashlib
 ERROR = "invalid meshcop petition"
 STAGES = ("petition", "joiner", "steering", "network", "report")
 MAX_STEERING = 16
+MIN_STEERING = 2
 MAX_LIFETIME = 600
+MIN_DISCERNER = 2
 MAX_DISCERNER = 32
 MAX_CAPS = 7
 MIN_CHANNEL = 11
@@ -68,10 +70,10 @@ def parse_petition(document):
     if not isinstance(commissioner, dict) or set(commissioner) != {"session", "steering", "lifetime"}:
         raise ValueError(ERROR)
     session = _int(commissioner["session"], 1, 0xFFFF)
-    steering = _hex(commissioner["steering"], 2, 256)
+    steering = _hex(commissioner["steering"], 2 * MIN_STEERING, 2 * MAX_STEERING)
     if not any(int(steering[index:index + 2], 16) for index in range(0, len(steering), 2)):
         raise ValueError(ERROR)
-    lifetime = _int(commissioner["lifetime"], 0, 86400)
+    lifetime = _int(commissioner["lifetime"], 0, MAX_LIFETIME)
     return {
         "state": "petitioned",
         "stage": "petition",
@@ -91,9 +93,9 @@ def check_joiner(state):
     joiner = state["joiner"]
     if not isinstance(joiner, dict) or set(joiner) != {"eui64", "discerner", "caps"}:
         raise ValueError(ERROR)
-    eui64 = _hex(joiner["eui64"], 2, 64)
-    discerner = _hex(joiner["discerner"], 2, 256)
-    caps = _int(joiner["caps"], 0, 255)
+    eui64 = _hex(joiner["eui64"], 16, 16)
+    discerner = _hex(joiner["discerner"], 2 * MIN_DISCERNER, 2 * MAX_DISCERNER)
+    caps = _int(joiner["caps"], 0, MAX_CAPS)
     out = dict(state)
     out.update(state="joined", stage="joiner", stages=list(STAGES[:2]), eui64=eui64,
                discerner=discerner, caps=caps)
@@ -102,10 +104,10 @@ def check_joiner(state):
 
 def steering_bit(steering, eui64):
     """Find the bloom filter bit of one joiner."""
-    blob = _hex(steering, 2, 2 * MAX_STEERING)
+    blob = _hex(steering, 2 * MIN_STEERING, 2 * MAX_STEERING)
     eui64 = _hex(eui64, 16, 16)
     seed = hashlib.sha256(bytes.fromhex(blob) + bytes.fromhex(eui64)).digest()
-    return seed[0] % (len(bytes.fromhex(blob)) * 7)
+    return seed[0] % (len(bytes.fromhex(blob)) * 8)
 
 
 def check_steering(state):
@@ -115,7 +117,7 @@ def check_steering(state):
     bit = steering_bit(state["steering"], state["eui64"])
     byte = bytes.fromhex(state["steering"])[bit // 8]
     mask = 1 << (bit % 8)
-    if not byte | mask:
+    if not byte & mask:
         raise ValueError(ERROR)
     out = dict(state)
     out.update(state="steered", stage="steering", stages=list(STAGES[:3]), bit=bit)
@@ -134,10 +136,10 @@ def build_network(state):
         raise ValueError(ERROR)
     if any(char not in NAME_CHARS for char in name):
         raise ValueError(ERROR)
-    channel = _int(network["channel"], 0, 255)
-    pan = _int(network["pan"], 0, 0xFFFF)
+    channel = _int(network["channel"], MIN_CHANNEL, MAX_CHANNEL)
+    pan = _int(network["pan"], 1, MAX_PAN)
     master = _hex(network["master"], 32, 32)
-    seed = bytes.fromhex(master) + name.encode("ascii")
+    seed = bytes.fromhex(master) + name.encode("ascii") + channel.to_bytes(2, "big")
     key = hashlib.sha256(seed).hexdigest()[:32]
     out = dict(state)
     out.update(state="networked", stage="network", stages=list(STAGES[:4]), channel=channel,
